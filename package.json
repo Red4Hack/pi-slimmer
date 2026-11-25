@@ -1,0 +1,27 @@
+{
+  "name": "pi-slimmer",
+  "version": "0.1.0",
+  "description": "Keeps only core tools active; defers extension/MCP tools behind a compact catalog, auto-loaded on demand.",
+  "keywords": [
+    "pi-package"
+  ],
+  "license": "MIT",
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/pi/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test tests",
+    "bench": "bun tests/bench.ts"
+  }
+}

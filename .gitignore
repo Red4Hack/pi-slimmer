@@ -1,0 +1,3 @@
+# runtime and test output, not part of the package
+.pi/
+tests/.out/
