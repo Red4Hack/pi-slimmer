@@ -1,7 +1,7 @@
 {
   "name": "pi-slimmer",
   "version": "0.1.0",
-  "description": "Keeps only core tools active; defers extension/MCP tools behind a compact catalog, auto-loaded on demand.",
+  "description": "Keeps only core tools declared; extension tools stay callable and are listed in a compact catalog.",
   "keywords": [
     "pi-package"
   ],
