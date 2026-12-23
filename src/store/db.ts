@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 
-// One SQLite db: ~/.pi/agent/cache/pi-slimmer.db (kv: config/usage/inventory as JSON, tel: telemetry). PI_SLIMMER_DIR overrides the base (tests).
+// One SQLite db: ~/.pi/agent/cache/pi-slimmer.db (kv: config/usage/off sets as JSON, tel: telemetry). PI_SLIMMER_DIR overrides the base (tests).
 const DB_PATH = join(process.env.PI_SLIMMER_DIR ?? join(homedir(), ".pi", "agent"), "cache", "pi-slimmer.db");
 let db: DatabaseSync | undefined;
 export const getDb = (): DatabaseSync => {

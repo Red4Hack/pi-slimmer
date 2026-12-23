@@ -33,7 +33,12 @@ const getText = (k: string): string | undefined => {
 export const readJson = <T,>(k: string, fb: T): T => {
   const t = getText(k);
   if (t === undefined) return { ...fb };
-  try { return { ...fb, ...JSON.parse(t) }; } catch { if (k === CFG_PATH) state.corruptCfg = true; return { ...fb }; }
+  try {
+    const v = JSON.parse(t);
+    for (const [key, d] of Object.entries(fb as object)) // a wrong type (pinned: null) would crash later
+      if (key in v && (typeof v[key] !== typeof d || Array.isArray(v[key]) !== Array.isArray(d))) throw new Error(key);
+    return { ...fb, ...v };
+  } catch { if (k === CFG_PATH) state.corruptCfg = true; return { ...fb }; }
 };
 export const readRaw = (k: string): Record<string, unknown> => {
   try { const t = getText(k); return t === undefined ? {} : JSON.parse(t); } catch { return {}; }
@@ -42,4 +47,16 @@ export const writeText = (k: string, t: string) => {
   try { getDb().prepare("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, t); } catch { /* ignore */ }
 };
 export const writeJson = (k: string, v: unknown) => writeText(k, JSON.stringify(v));
+// read-modify-write under the write lock, so concurrent sessions don't lose counts
+export const bumpUsage = (cwd: string, change: (u: Usage) => void) => {
+  try {
+    const db = getDb();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const all = readRaw(USE_PATH) as Record<string, Usage>;
+      change(all[cwd] ??= { sessions: 0, tools: {} });
+      writeJson(USE_PATH, all);
+    } finally { db.exec("COMMIT"); }
+  } catch { /* db locked: this count is lost */ }
+};
 export const delKey = (k: string) => { try { getDb().prepare("DELETE FROM kv WHERE k=?").run(k); } catch { /* ignore */ } };

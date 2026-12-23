@@ -4,7 +4,7 @@ import { CARRIER, groupOf, isExternal as isExt, est } from "../core/tools.ts";
 
 const isExternal = (t: any) => isExt(t) && t.name !== CARRIER;
 
-export interface TuiActions { disable(names: string[]): void; togglePin(target: string): void }
+export interface TuiActions { disable(names: string[]): unknown; togglePin(target: string): void }
 type Row = { kind: "group"; g: string; names: string[]; cost: number } | { kind: "tool"; t: any };
 
 const BAR = 16;

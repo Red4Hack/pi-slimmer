@@ -55,10 +55,9 @@ test("/slimmer off cannot drop core", async () => {
   expect(h.active()).toContain("read");
 });
 
-test("off survives reload and resume; the rest is re-activated", async () => {
+test("off is saved at once (no shutdown needed) and survives reload, resume and startup; the rest is re-activated", async () => {
   await h.cmd("off beta_1");
-  await h.emit("session_shutdown", { reason: "reload" });
-  for (const reason of ["reload", "resume"]) {
+  for (const reason of ["reload", "resume", "startup"]) {
     const r = makeHost(TOOLS);
     r.setActive([...CORE, "codemode"]); // an old transcript had removed the lazy tools
     await r.emit("session_start", { reason });
@@ -85,8 +84,10 @@ test("another extension dropping a lazy tool: active again at the next prompt", 
 
 test("tool used often stays hidden and gets a signature in the catalog, up to catalogMaxSignatures", async () => {
   await start({ autoPinMinSessions: 2, autoPinThreshold: 0.5 });
+  await h.prompt("hi"); // a session counts from its first prompt
   await h.emit("tool_call", { toolName: "gamma_1" });
-  h = makeHost(TOOLS); await h.emit("session_start"); // session 2
+  h = makeHost(TOOLS); await h.emit("session_start"); await h.prompt("hi"); // session 2
+  h = makeHost(TOOLS); await h.emit("session_start");
   expect(h.declared()).not.toContain("gamma_1");
   expect(await h.prompt("hi")).toContain("gamma_1(input?: string)");
   writeCfg({ autoPinMinSessions: 2, autoPinThreshold: 0.5, catalogMaxSignatures: 0 });
@@ -100,6 +101,43 @@ test("new project: signatures come from the usage of all projects", async () => 
   h = makeHost(TOOLS);
   await h.emit("session_start");
   expect(await h.prompt("hi")).toContain("gamma_1(input?: string)");
+});
+
+test("project with history but no hidden tool used often: falls back to all projects", async () => {
+  writeText(USE_PATH, JSON.stringify({ [process.cwd()]: { sessions: 10, tools: { bash: 10 } }, "/other/project": { sessions: 10, tools: { gamma_1: 10 } } }));
+  h = makeHost(TOOLS);
+  await h.emit("session_start");
+  expect(await h.prompt("hi")).toContain("gamma_1(input?: string)");
+});
+
+test("concurrent sessions add up; a session without a prompt is not counted", async () => {
+  const a = makeHost(TOOLS), b = makeHost(TOOLS), idle = makeHost(TOOLS);
+  for (const x of [a, b, idle]) await x.emit("session_start");
+  for (const x of [a, b]) { await x.prompt("hi"); await x.prompt("again"); await x.emit("tool_call", { toolName: "beta_1" }); }
+  expect((readRaw(USE_PATH) as any)[process.cwd()]).toEqual({ sessions: 2, tools: { beta_1: 2 } });
+});
+
+test("empty group, unknown and core names change nothing and say so", async () => {
+  const before = h.declared();
+  for (const c of ["pin @", "off @", "off typo_x", "on typo_x"]) await h.cmd(c);
+  expect(h.notes.filter((n) => n.startsWith("No tool matches")).length).toBe(4);
+  await h.cmd("off read");
+  expect(h.notes.at(-1)).toContain("none");
+  expect(h.declared()).toEqual(before);
+  expect(readRaw(CFG_PATH)).toEqual({});
+});
+
+test("/slimmer on brings back a builtin tool; no off row is left behind", async () => {
+  await h.cmd("off codemode");
+  expect(h.active()).not.toContain("codemode");
+  await h.cmd("on codemode");
+  expect(h.active()).toContain("codemode");
+  expect(readRaw("off:/fake/session.jsonl")).toEqual({});
+});
+
+test("catalog description: leading dashes and line breaks are cleaned", async () => {
+  h.add({ ...ext("stop_x", "npm:stop"), description: "\n- Stops a task\n- Takes an id" });
+  expect(await h.prompt("hi")).toContain("stop_x (Stops a task - Takes an id)");
 });
 
 test("pin declares the tool now and drops it from the catalog; unpin hides it again", async () => {
@@ -133,9 +171,11 @@ test("pin writes only user keys + pinned (no defaults)", async () => {
   expect(saved.pinned).toContain("gamma_2");
 });
 
-test("corrupt config triggers a 'corrupt' notice at session_start", async () => {
-  writeText(CFG_PATH, "{not json");
-  h = makeHost(TOOLS);
-  await h.emit("session_start");
-  expect(h.notes.some((m) => m.includes("corrupt"))).toBe(true);
+test("corrupt config (bad JSON or a wrong type) triggers a 'corrupt' notice at session_start", async () => {
+  for (const bad of ["{not json", '{"pinned":null}']) {
+    writeText(CFG_PATH, bad);
+    h = makeHost(TOOLS);
+    await h.emit("session_start");
+    expect(h.notes.some((m) => m.includes("corrupt"))).toBe(true);
+  }
 });

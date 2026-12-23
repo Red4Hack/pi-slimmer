@@ -1,11 +1,11 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { DEFAULTS, CFG_PATH, USE_PATH, state, readJson, readRaw, writeJson, type Config, type Usage } from "../store/config.ts";
+import { DEFAULTS, CFG_PATH, USE_PATH, state, readJson, readRaw, writeJson, delKey, bumpUsage, type Config, type Usage } from "../store/config.ts";
 import { tel } from "../store/telemetry.ts";
-import { CARRIER, srcKey, isExternal, est, resolveSpec, paramHint, noParams, firstSentence } from "../core/tools.ts";
+import { CARRIER, srcKey, isExternal, est, tokens, resolveSpec, paramHint, noParams, firstSentence } from "../core/tools.ts";
 import { makeCatalog, type Mode } from "../core/catalog.ts";
 import { registerSlimmerCommand } from "./command.ts";
 
-const offKey = (file: string) => `off:${file}`; // kv: off set when a session last shut down
+const offKey = (file: string) => `off:${file}`; // kv: tools switched off in that session; no row when none
 // in-memory sessions have no file: fall back to the session id so /reload still keeps the set
 const sessionKey = (ctx: any): string | undefined => ctx?.sessionManager?.getSessionFile?.() ?? ctx?.sessionManager?.getSessionId?.();
 
@@ -14,19 +14,17 @@ export default function (pi: ExtensionAPI) {
   state.corruptCfg = false;
   let cfg: Config = readJson(CFG_PATH, DEFAULTS);
   let cwd = process.cwd(); // usage is per project: file maps cwd -> Usage, set at session_start
-  let usage: Usage = { sessions: 0, tools: {} };
-  // merge with disk first so concurrent sessions don't lose counts
-  const saveUsage = () => {
-    const all = readRaw(USE_PATH) as Record<string, Usage>;
-    const disk = all[cwd] ?? { sessions: 0, tools: {} };
-    usage.sessions = Math.max(disk.sessions, usage.sessions);
-    for (const [k, n] of Object.entries(disk.tools ?? {})) usage.tools[k] = Math.max(n, usage.tools[k] ?? 0);
-    all[cwd] = usage;
-    writeJson(USE_PATH, all);
-  };
+  let sessions = 0; // of this project, for display
+  let counted = false; // a session counts from its first prompt, so opening pi and closing it does not dilute the usage share
   const usedThisSession = new Set<string>();
-  let ranked: string[] = []; // tools used often, most used first; fixed at session_start so the catalog stays stable
+  // tools used often, most used first, in this project and in all of them; fixed at session_start so the catalog stays stable
+  let ranked: string[] = [], rankedAll: string[] = [];
   const off = new Set<string>(); // switched off by the user (/slimmer off, TUI): not active, not callable
+  let session: string | undefined; // key of the saved off set
+  const saveOff = () => {
+    if (!session) return;
+    if (off.size) writeJson(offKey(session), { names: [...off] }); else delKey(offKey(session));
+  };
   let applied = false; // the first prompt re-applies: other extensions register tools after our session_start
 
   const all = () => pi.getAllTools() as any[];
@@ -48,7 +46,8 @@ export default function (pi: ExtensionAPI) {
   // hidden tools used often get a signature in the catalog instead of a full declaration; capped to keep it cheap
   const sigs = () => {
     const h = new Set(hidden().map((t) => t.name));
-    return new Set(ranked.filter((n) => h.has(n)).slice(0, cfg.catalogMaxSignatures));
+    const own = ranked.filter((n) => h.has(n));
+    return new Set((own.length ? own : rankedAll.filter((n) => h.has(n))).slice(0, cfg.catalogMaxSignatures));
   };
   const hint = (t: any) =>
     `${t.name} is a deferred tool; its parameters are: ${paramHint(t)}. ` +
@@ -86,61 +85,67 @@ export default function (pi: ExtensionAPI) {
   } as any);
 
   // Every extension tool not switched off is active. setActiveTools re-runs the hook, so pin changes apply.
-  const apply = (force = true) => {
+  // extra: tools to activate even if builtin (/slimmer on codemode)
+  const apply = (force = true, extra: string[] = []) => {
     const on = pi.getActiveTools();
-    const add = all().filter((t) => isExternal(t) && !off.has(t.name) && !on.includes(t.name)).map((t) => t.name);
+    const add = all().filter((t) => (isExternal(t) || extra.includes(t.name)) && !off.has(t.name) && !on.includes(t.name)).map((t) => t.name);
     if (force || add.length || on.some((n) => off.has(n))) pi.setActiveTools([...on.filter((n) => !off.has(n)), ...add]);
   };
   const enable = (names: string[]) => {
     const known = new Set(all().map((t) => t.name));
     const ok = names.filter((n) => known.has(n));
     ok.forEach((n) => off.delete(n));
+    saveOff();
+    apply(true, ok);
+    return ok;
+  };
+  // pinned/core stay on, else they'd vanish from active and catalog
+  const disable = (names: string[]) => {
+    const ok = all().filter((t) => names.includes(t.name) && !isPinned(t)).map((t) => t.name);
+    ok.forEach((n) => off.add(n));
+    saveOff();
     apply();
     return ok;
   };
+  const rank = (u: Usage) => u.sessions < cfg.autoPinMinSessions ? []
+    : Object.entries(u.tools).filter(([, n]) => n / u.sessions >= cfg.autoPinThreshold)
+        .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([name]) => name);
 
   pi.on("session_start", async (e: any, ctx: any) => {
     if (state.corruptCfg) ctx.ui.notify("pi-slimmer: config is corrupt, using defaults", "warning");
     cwd = ctx.cwd ?? process.cwd();
-    usage = (readRaw(USE_PATH)[cwd] as Usage | undefined) ?? { sessions: 0, tools: {} };
-    if (e?.reason !== "reload") { usage.sessions++; saveUsage(); } // reload is the same session
+    counted = e?.reason === "reload"; // the same session
     applied = false;
     catalog.reset();
     off.clear();
     usedThisSession.clear();
     // pi's restored active set is not trusted: reload activates every extension tool, and old transcripts removed lazy tools
-    if (e?.reason === "reload" || e?.reason === "resume" || e?.reason === "fork") {
-      const file = e.reason === "fork" ? e.previousSessionFile : sessionKey(ctx);
-      const saved = file ? readRaw(offKey(file)) : {};
-      (saved.names as string[] | undefined)?.forEach((n) => off.add(n));
-    }
-    // a new project has no history yet: rank by the usage of all projects until it has its own
-    const pool: Usage = usage.sessions >= cfg.autoPinMinSessions ? usage
-      : Object.values(readRaw(USE_PATH) as Record<string, Usage>).reduce((s: Usage, u) => {
-          s.sessions += u.sessions ?? 0;
-          for (const [k, n] of Object.entries(u.tools ?? {})) s.tools[k] = (s.tools[k] ?? 0) + n;
-          return s;
-        }, { sessions: 0, tools: {} });
-    ranked = pool.sessions >= cfg.autoPinMinSessions
-      ? Object.entries(pool.tools).filter(([, n]) => n / pool.sessions >= cfg.autoPinThreshold)
-          .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([name]) => name)
-      : [];
+    // any reason: reopening a session from the command line is a "startup"; a new session has no saved set
+    session = sessionKey(ctx);
+    const from = e?.reason === "fork" ? e.previousSessionFile : session;
+    if (from) (readRaw(offKey(from)).names as string[] | undefined)?.forEach((n) => off.add(n));
+    if (e?.reason === "fork") saveOff();
+    const byProject = readRaw(USE_PATH) as Record<string, Usage>;
+    const usage = byProject[cwd] ?? { sessions: 0, tools: {} };
+    sessions = usage.sessions;
+    ranked = rank(usage);
+    // used when this project has too little history or no hidden tool above the threshold
+    rankedAll = rank(Object.values(byProject).reduce((s: Usage, u) => {
+      s.sessions += u.sessions ?? 0;
+      for (const [k, n] of Object.entries(u.tools ?? {})) s.tools[k] = (s.tools[k] ?? 0) + n;
+      return s;
+    }, { sessions: 0, tools: {} }));
     apply();
     const on = new Set(pi.getActiveTools());
     hidden().forEach((t) => on.delete(t.name));
     if (codemode()) on.delete(CARRIER);
-    tel.log({ e: "start", active: all().filter((t) => on.has(t.name)).reduce((s, t) => s + est(t), 0), full: all().reduce((s, t) => s + est(t), 0) });
-  });
-
-  // shortcut: if the shutdown event is missed (crash) the off set is lost
-  pi.on("session_shutdown" as any, async (_e: any, ctx: any) => {
-    const file = sessionKey(ctx);
-    if (file) writeJson(offKey(file), { names: [...off] });
+    tel.log({ e: "start", active: all().filter((t) => on.has(t.name)).reduce((s, t) => s + est(t), 0), full: all().reduce((s, t) => s + est(t), 0), catalog: tokens(catalog.text()) });
   });
 
   pi.on("before_agent_start", async (event: any) => {
     apply(!applied);
     applied = true;
+    if (!counted) { counted = true; sessions++; bumpUsage(cwd, (u) => { u.sessions++; }); }
     // mutate a prompt section instead of returning systemPrompt: pi keeps the cached prefix and appends a delta
     const text = catalog.text().trim();
     if (text) event.systemPromptOptions.sections = { ...event.systemPromptOptions.sections, deferred_tools: text };
@@ -163,13 +168,12 @@ export default function (pi: ExtensionAPI) {
     if (usedThisSession.has(name)) return;
     usedThisSession.add(name);
     if (hidden().some((t) => t.name === name)) tel.log({ e: "hit", names: [name] });
-    usage.tools[name] = (usage.tools[name] ?? 0) + 1;
-    saveUsage();
+    bumpUsage(cwd, (u) => { u.tools[name] = (u.tools[name] ?? 0) + 1; });
   });
 
   registerSlimmerCommand({
     pi, cfg: () => cfg, reloadCfg: () => { cfg = readJson(CFG_PATH, DEFAULTS); catalog.reset(); apply(); },
-    enable, apply, off, resolve: (spec: string) => resolveSpec(spec, all()), isPinned, tagOf,
-    hidden: () => new Set(hidden().map((t) => t.name)), sessions: () => usage.sessions,
+    enable, disable, apply, resolve: (spec: string) => resolveSpec(spec, all()), isPinned, tagOf,
+    hidden: () => new Set(hidden().map((t) => t.name)), sessions: () => sessions,
   });
 }

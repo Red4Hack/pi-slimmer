@@ -13,7 +13,7 @@ Design: extension tools stay active but hidden (`prepareLoadout` -> `hiddenDecla
 6. **Direct call to a hidden tool.** The catalog forbids it. pi would execute it (the tool is active), but pi-claude-code-provider aborts the request ("Claude proposed an unknown tool"). Not seen in the live runs.
 7. **Pin/unpin/on/off rebuild the cached prompt once** (the declared set or the catalog changes). So does a change of the signature set between sessions.
 8. **Old sessions.** Transcripts recorded by older designs removed lazy tools; on resume they are re-added (one system delta, hidden from requests). Compaction's token estimate still counts hidden declarations in the transcript, so auto-compact can fire somewhat early.
-9. **Off set lost on crash.** `shortcut:` saved at `session_shutdown`; if missed, off tools come back.
+9. **Usage history from before 2026-12-22 is skewed.** Bench runs and sessions without a prompt were counted, so shares are too low and pi-slimmer's own tools weigh too much in the global ranking. New counts are clean; the old ones were kept.
 10. **Pi footer estimate.** The context shown before the first reply counts hidden declarations from the transcript; the real first request is ~9-10k. After the first reply the footer uses real usage.
 11. **Weak models: discovery not confirmed.** One partial run on `our-free-model/openrouter/free` (gateway quota ended it): context -64%, but with the extension on the model took `TaskExecute` instead of `msg` in both modes (off: called `msg` directly). The catalog shows only the first sentence of a description, so pi-msg's now reads "Multi-agent: run workers, list models, messaging."; not re-run on a weak model. A tool whose first sentence does not say what it does will be missed the same way.
 12. **Bench and billion-context.** Its proxy replaces the provider's `usage` chunk with zeros on openai-completions providers; run the rig with `ACP_PASSTHROUGH=1` there.
@@ -22,7 +22,7 @@ Design: extension tools stay active but hidden (`prepareLoadout` -> `hiddenDecla
 - "Tool not found" for deferred tools: impossible, hidden tools are always in pi's tool snapshot.
 - Cache miss per load: there are no loads, in either mode.
 - Lazy mode on pi-claude-code-provider (direct call to an undeclared tool aborted the request): gone with lazy mode; `call_tool` is declared.
-- `/reload` activating every extension tool: wanted; only the `off` set is restored (kv `off:<session file or id>`).
+- `/reload` activating every extension tool: wanted; only the `off` set is restored (kv `off:<session file or id>`, written on each change, so a crash or a reopen as `startup` keeps it).
 - Tools registered late by another extension: pi activates them and the hook hides them; they join the catalog at the next prompt.
 - Catalog groups and names are sorted, so the cached prefix does not depend on pi's tool order.
 - Token rig: `bun run bench [runs]` (`tests/bench.ts`, haiku by default) runs the same 7 prompts with the extension on, on without codemode, and off (`PI_SLIMMER_OFF=1`, same agent dir) and prints medians. Replaces `live.sh`/`parse-live.mjs` and the drifting `~/.pi/agent-noslim` copy.
@@ -30,4 +30,7 @@ Design: extension tools stay active but hidden (`prepareLoadout` -> `hiddenDecla
 - Telemetry (table `tel`, `/slimmer stats`): `start` (declared vs full tokens), `hit` (first call per session of a hidden tool). Old `load`/`miss`/`unused` rows are ignored.
 - Extra requests (14/15 against 12, then 15 against 14): now 14 in all three modes. The model asked for the schema before calling; fixed by signatures, `name()` for tools without parameters, the "do not ask for the schema first" rule in the catalog, and three fixes at the source (pi-tasks `TaskCreate`, pi-msg action names, pi-mindex project root as `path`).
 - Names-only catalog missing `msg`: short descriptions are the default again.
-- New project without signatures: ranks by the usage of all projects.
+- New project without signatures, or one with no hidden tool above the threshold: ranks by the usage of all projects.
+- `/slimmer pin @` / `off @` matched every tool: an empty group matches none, and unknown names are reported.
+- Concurrent sessions lost usage counts: each count is added in a write transaction.
+- The bench wrote to the real usage history: each run uses a copy of the db (`PI_SLIMMER_DIR`).

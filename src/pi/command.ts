@@ -6,12 +6,6 @@ import { CARRIER, groupOf, est } from "../core/tools.ts";
 
 export function registerSlimmerCommand(d: Deps) {
   const { pi } = d;
-  // pinned/core stay on, else they'd vanish from active and catalog
-  const disable = (names: Set<string>) => {
-    const keep = new Set((pi.getAllTools() as any[]).filter(d.isPinned).map((t) => t.name));
-    names.forEach((n) => { if (!keep.has(n)) d.off.add(n); });
-    d.apply();
-  };
   // persist only the key we changed, on top of the user's raw file
   const setPin = (cmd: "pin" | "unpin", target: string) => {
     const cfg = d.cfg();
@@ -20,7 +14,7 @@ export function registerSlimmerCommand(d: Deps) {
     const v = grp ? target.slice(1) : target;
     cfg[key] = cmd === "pin" ? [...new Set([...cfg[key], v])] : cfg[key].filter((x) => x !== v);
     writeJson(CFG_PATH, { ...readRaw(CFG_PATH), [key]: cfg[key] });
-    d.enable(d.resolve(target)); // re-applies the loadout: pinned => declared, unpinned => hidden
+    if (cmd === "pin") d.enable(d.resolve(target)); else d.apply(); // pinned => declared, unpinned => hidden
   };
   d.pi.registerCommand("slimmer", {
     description: "slimmer [list|stats|on <x>|off <x>|pin <x>|unpin <x>|reload]  (x = name or @group)",
@@ -33,7 +27,7 @@ export function registerSlimmerCommand(d: Deps) {
 
       if (!args.trim() && ctx.mode === "tui" && ctx.ui.custom)
         return openTui(ctx, d, {
-          disable: (ns) => disable(new Set(ns)),
+          disable: d.disable,
           togglePin: (t) => {
             const g = t.startsWith("@");
             const pinned = g ? cfg.pinnedSources.includes(t.slice(1)) : cfg.pinned.includes(t);
@@ -42,12 +36,11 @@ export function registerSlimmerCommand(d: Deps) {
         });
 
       if (cmd === "stats") return ctx.ui.notify(summarize(), "info");
+      // unpin is not checked: it must be able to remove a stale entry
+      if (["on", "off", "pin"].includes(cmd) && !d.resolve(target).some((n) => all.some((t) => t.name === n)))
+        return ctx.ui.notify(`No tool matches "${target}".`, "warning");
       if (cmd === "on") return ctx.ui.notify(`Enabled: ${d.enable(d.resolve(target)).join(", ") || "none"}`, "info");
-      if (cmd === "off") {
-        const names = new Set(d.resolve(target));
-        disable(names);
-        return ctx.ui.notify(`Disabled: ${names.size}`, "info");
-      }
+      if (cmd === "off") return ctx.ui.notify(`Disabled: ${d.disable(d.resolve(target)).join(", ") || "none (core and pinned tools stay on)"}`, "info");
       if (cmd === "pin" || cmd === "unpin") {
         setPin(cmd, target);
         return ctx.ui.notify(`${cmd}: ${target} (from the next request; the cached prompt is rebuilt once)`, "info");
@@ -66,7 +59,7 @@ export function registerSlimmerCommand(d: Deps) {
       const total = rows.filter((r) => r.on && r.tag !== "hidden" && r.name !== CARRIER).reduce((s, r) => s + r.tok, 0);
       const full = rows.reduce((s, r) => s + r.tok, 0);
       const byGroup = new Map<string, number>();
-      rows.forEach((r) => byGroup.set(r.grp, (byGroup.get(r.grp) ?? 0) + r.tok));
+      for (const r of rows) byGroup.set(r.grp, (byGroup.get(r.grp) ?? 0) + r.tok);
       ctx.ui.notify(
         `declared ~${total}t | all tools ~${full}t | sessions ${d.sessions()}\n\n` +
         `By group:\n` + [...byGroup].sort((a, b) => b[1] - a[1]).map(([g, t]) => `  ${String(t).padStart(6)}  ${g}`).join("\n") +

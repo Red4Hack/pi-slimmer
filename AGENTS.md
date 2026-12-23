@@ -22,7 +22,7 @@ Goal: fewer tokens/context, without breaking the prompt cache.
 - `setActiveTools` only at `session_start`, on `/slimmer` commands, and at `before_agent_start` when a tool is missing. Never mid-turn.
 - Do not add per-turn dynamic text to the prompt or tool results. One exception: a failed call to a hidden tool gets its parameter names appended (errors only, deterministic).
 - No tool that loads tools (a load changes the declared set and misses the cache); `call_tool` runs a hidden tool without declaring it. No direct-call path: some providers (pi-claude-code-provider) abort the request when the model calls an undeclared tool.
-- Session start: reload/resume/fork restore the `off` set saved per session file (or session id) at `session_shutdown`. Pi's active set is not trusted.
+- Session start restores the `off` set saved per session file (or session id) whenever it changes; no row when nothing is off. Pi's active set is not trusted.
 - Keep catalog text short (`catalogDescChars`, `catalogMaxNamesPerGroup`).
 
 ## Workflow

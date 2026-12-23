@@ -63,7 +63,7 @@ flowchart TD
 | Cache | never rebuilt by tool use | never rebuilt by tool use |
 | Several tools in one request | yes, one script | one call each |
 
-Tools used often (in at least `autoPinThreshold` of sessions, counted in this project, or in all projects while it has fewer than `autoPinMinSessions` sessions) are listed in the catalog as `name(params)`, at most `catalogMaxSignatures` of them. They stay hidden; the signature only removes the schema round trip.
+Tools used often (in at least `autoPinThreshold` of sessions, counted in this project, or in all projects while it has fewer than `autoPinMinSessions` sessions or no hidden tool above the threshold) are listed in the catalog as `name(params)`, at most `catalogMaxSignatures` of them. They stay hidden; the signature only removes the schema round trip.
 
 ## Limits of these numbers
 

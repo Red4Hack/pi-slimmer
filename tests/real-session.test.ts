@@ -57,14 +57,15 @@ test.skipIf(!HAS_PI)("real pi proxy mode: tools hidden, call_tool declared, off 
   s.dispose();
 });
 
-test.skipIf(!HAS_PI)("real pi proxy mode: off tool stays off after resume", async () => {
+test.skipIf(!HAS_PI)("real pi proxy mode: off tool stays off after reopening the session (resume, or startup as from the command line), without a shutdown event", async () => {
   const sm = SessionManager.create(home, sessDir);
   const a = await open(sm);
   await run(a, "off beta_2");
   const file = sm.getSessionFile()!;
-  await a.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
   a.dispose();
-  const b = await open(SessionManager.open(file, sessDir), "resume");
-  expect(beta(b)).toEqual(["beta_1"]);
-  b.dispose();
+  for (const reason of ["resume", undefined]) { // undefined: pi's own default, "startup"
+    const b = await open(SessionManager.open(file, sessDir), reason);
+    expect(beta(b)).toEqual(["beta_1"]);
+    b.dispose();
+  }
 });
