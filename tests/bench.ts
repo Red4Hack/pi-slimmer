@@ -3,7 +3,8 @@
 // Usage: MODEL=provider/id bun tests/bench.ts [runs=3]   -> table + tests/.out/bench/result.json
 // Same agent dir for both modes, so nothing else differs. Modes alternate order per run to spread provider noise.
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, readdirSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 
 // [prompt, regex the final answer must match]; {id} is unique per run so stale tasks cannot pass the check
@@ -68,7 +69,11 @@ if (import.meta.main) {
     for (const mode of MODES.map((_, i) => MODES[(i + r) % MODES.length])) { // rotate the order per run
       const id = `bench-${mode}-${r}-${Date.now()}`, dir = join(OUT, `${mode}-${r}`);
       rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true });
-      const env = { ...process.env, ...(mode === "off" ? { PI_SLIMMER_OFF: "1" } : {}) };
+      // a copy of the db per run: same signatures as real use, and the bench does not count as usage
+      const db = join(homedir(), ".pi/agent/cache/pi-slimmer.db");
+      mkdirSync(join(dir, "slimmer/cache"), { recursive: true });
+      if (existsSync(db)) copyFileSync(db, join(dir, "slimmer/cache/pi-slimmer.db"));
+      const env = { ...process.env, PI_SLIMMER_DIR: join(dir, "slimmer"), ...(mode === "off" ? { PI_SLIMMER_OFF: "1" } : {}) };
       for (const [p] of PROMPTS) {
         const x = spawnSync("pi", ["-p", ...(mode === "proxy" ? ["-xt", "codemode"] : []), "--model", MODEL, "--session-dir", dir, "--session-id", id, p.replace("{id}", id)],
           { cwd: ROOT, env, stdio: ["ignore", "ignore", "inherit"], timeout: 300_000 });
